@@ -317,10 +317,17 @@ partitions = [2, 3, 1]  # Partition sizes
 indices = list(generate_pairwise_indices(partitions))
 print(indices)  # [(0, 2), (2, 5), (5, 6)]
 
-# Distribute buffer sizes across ranks
-buffer_sizes = (128, 64, 500, 256)
-distribution = distribute_buffer_sizes(buffer_sizes, group_size=2)
-# Balances memory allocation across 2 ranks
+# Distribute parameter blocks across ranks, balancing their memory footprint
+from distributed_shampoo.shampoo_types import LoadBalancingConfig
+
+# float32 blocks of 128, 64, 500 and 256 bytes
+blocked_params = tuple(torch.zeros(n) for n in (32, 16, 125, 64))
+buffer_size_ranks = distribute_buffer_sizes(
+    blocked_params, group_size=2, load_balancing_config=LoadBalancingConfig()
+)
+print(buffer_size_ranks)  # ((128, 1), (64, 1), (512, 0), (256, 1))
+# (buffer size padded to 64 bytes, assigned rank) per block:
+# rank 0 holds 512 bytes, rank 1 holds 128 + 64 + 256 = 448 bytes
 ```
 
 #### Context Managers
@@ -622,6 +629,8 @@ preconditioner.load_state_dict(state)  # Restore state
 ### Mathematical Utilities for Tensor Processing
 
 ```python
+from distributed_shampoo.shampoo_types import LoadBalancingConfig
+
 # Process convolution parameters for Shampoo
 def process_conv_params(param_tensor: torch.Tensor) -> tuple[torch.Tensor, ...]:
     # Merge small dimensions for better numerical properties
@@ -648,11 +657,12 @@ def setup_distributed_computation(
     param_blocks: list[torch.Tensor],
     num_devices: int
 ) -> dict[int, list[torch.Tensor]]:
-    # Calculate memory requirements
-    buffer_sizes = tuple(block.numel() * 4 for block in param_blocks)  # 4 bytes per float32
-
-    # Distribute across devices
-    assignments = distribute_buffer_sizes(buffer_sizes, num_devices)
+    # Distribute across devices, balancing the memory footprint of the blocks
+    assignments = distribute_buffer_sizes(
+        tuple(param_blocks),
+        group_size=num_devices,
+        load_balancing_config=LoadBalancingConfig(),
+    )
 
     # Group by device
     device_assignments = {}
